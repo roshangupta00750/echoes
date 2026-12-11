@@ -49,6 +49,10 @@ var run_start_level := 0     # the mode's best level when this run began: medals
 var over_tip := TIPS[0]
 var name_edit: LineEdit
 const UNLOCK_AT := 6         # clear this level to open the next mode
+const VERSION := "1.5"
+const CREATOR := "ROSHAN KUMAR GUPTA"
+const WEBSITE := "https://pointbreaklab.com"
+const SOURCE := "https://github.com/roshangupta00750/echoes"
 const STORE_LINK := ""       # the Play Store link, once there is one: added to shared scores
 # medals: reach these levels in a mode
 const MEDALS := [[5, "BRONZE", Color(0.85, 0.52, 0.28)], [10, "SILVER", Color(0.82, 0.86, 0.95)], [15, "GOLD", Color(1.0, 0.8, 0.25)]]
@@ -568,6 +572,7 @@ func _input(e: InputEvent) -> void:
 				if screen == "play" and not game.multi(): _pause()
 				elif screen == "paused": _resume()
 				elif screen in ["settings", "join"]: _title()
+				elif screen == "about": screen = "settings"
 				elif screen == "calib": screen = calib_back
 			KEY_M:
 				save["sound"] = not bool(save["sound"]); sound.set_on(save["sound"]); _save()
@@ -737,6 +742,7 @@ func _back() -> void:
 			else: _pause()
 		"paused": _resume()
 		"settings", "join": _title()
+		"about": screen = "settings"
 		"keypad": screen = "join"
 		"calib": screen = calib_back
 		"name": _name_close(); screen = "settings"
@@ -940,6 +946,7 @@ func _test_hooks() -> void:
 func _test_screen(s: String) -> void:
 	match s:
 		"settings": screen = "settings"
+		"about": screen = "about"
 		"calib": _go_calib(); calib_step = 3; calib_hold = 0.25
 		"join":
 			screen = "join"; net.hosts = {"192.168.1.23": {"name": "HOST", "n": 2, "open": true, "seen": 1e9}}
@@ -1014,6 +1021,7 @@ func _draw_screen(ci: CanvasItem) -> void:
 	match screen:
 		"title": _draw_title(ci)
 		"settings": _draw_settings(ci)
+		"about": _draw_about(ci)
 		"calib": _draw_calib(ci)
 		"join": _draw_join(ci)
 		"keypad": _draw_keypad(ci)
@@ -1221,6 +1229,25 @@ func _draw_settings(ci: CanvasItem) -> void:
 	var t := _tilt()
 	ci.draw_circle(box.get_center() + Vector2(4, 5) + Vector2(t.x * 24, t.y * 16), 4, Color(0.4, 1, 1))
 	_btn(ci, Rect2(x0, h - 30, 110, 24), "BACK", _title)
+	_btn(ci, Rect2(x0 + 116, h - 30, 110, 24), "ABOUT", func(): screen = "about")
+
+## who made the game, where to find more, and the licences
+func _draw_about(ci: CanvasItem) -> void:
+	var w := view.x; var h := view.y
+	_dim(ci)
+	_heading(ci, "ABOUT")
+	_big(ci, "ECHOES", Vector2(w / 2, 39), Color(0.4, 1, 1), 1)
+	Art.text(ci, "VERSION " + VERSION, Vector2(w / 2, 57), LBL, false, 1)
+	Art.text(ci, "EVERY LEVEL, YOUR PAST SELVES COME BACK.", Vector2(w / 2, 68), Color(0.85, 0.85, 0.9), false, 1)
+	Art.text(ci, "CREATED BY", Vector2(w / 2, 85), LBL, false, 1)
+	Art.text(ci, CREATOR, Vector2(w / 2, 95), Color(1, 0.8, 0.3), false, 1)
+	Art.text(ci, "POINTBREAK LAB", Vector2(w / 2, 105), Color(1, 1, 1), false, 1)
+	_btn(ci, Rect2(w / 2 - 110, 117, 220, 22), "POINTBREAKLAB.COM", func(): OS.shell_open(WEBSITE), "primary", Color(0.4, 1, 1))
+	Art.text(ci, "FREE AND OPEN SOURCE.  CODE: APACHE-2.0.", Vector2(w / 2, 146), LBL, false, 1)
+	Art.text(ci, "ART AND SOUND: CC BY-SA 4.0.", Vector2(w / 2, 155), LBL, false, 1)
+	Art.text(ci, "MADE WITH GODOT ENGINE (MIT LICENCE).", Vector2(w / 2, 164), LBL, false, 1)
+	_btn(ci, Rect2(w / 2 - 110, h - 30, 107, 24), "BACK", func(): screen = "settings")
+	_btn(ci, Rect2(w / 2 + 3, h - 30, 107, 24), "SOURCE CODE", func(): OS.shell_open(SOURCE))
 
 func _draw_join(ci: CanvasItem) -> void:
 	var w := view.x; var h := view.y
