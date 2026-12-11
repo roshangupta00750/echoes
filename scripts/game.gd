@@ -8,7 +8,12 @@ class_name EchoGame extends Node2D
 signal event(kind: String, data: Dictionary)
 signal report(kind: String, data: Dictionary)   # client -> host: "I was caught", "I took the shard"
 
-const ARENA := Rect2(-165, -78, 330, 156)
+const ARENA := Rect2(-165, -78, 330, 156)   # the standard play box; tall screens get a taller one
+var arena := ARENA
+## a taller box on tall screens (iPad). Called before setup(); in LAN everyone uses the host's height.
+func set_arena_h(h: float) -> void:
+	h = clampf(roundf(h / 2.0) * 2.0, ARENA.size.y, 240.0)
+	arena = Rect2(ARENA.position.x, -h / 2.0, ARENA.size.x, h)
 const SHARDS := 5
 const LEVEL_TIME := 15.0           # NORMAL, levels 1-10 (see lvl_time)
 const P_R := 3.5                   # a player's radius
@@ -193,7 +198,9 @@ const SPAWNS := [Vector2(0, 0), Vector2(-60, 0), Vector2(60, 0), Vector2(-120, 0
 func _pick_origin() -> Vector2:
 	if runs.is_empty(): return Vector2.ZERO
 	var best: Vector2 = SPAWNS[0]; var bd := -1.0
-	for c in SPAWNS:
+	var ky := arena.size.y / ARENA.size.y
+	for c0 in SPAWNS:
+		var c: Vector2 = c0 * Vector2(1, ky)
 		var md := 1e9
 		for r in runs:
 			var pts: PackedVector2Array = r["pts"]
@@ -210,7 +217,7 @@ func spawn_pos(id: int) -> Vector2:
 	if n <= 1: return origin_pt
 	var k := order.find(id)
 	var p := origin_pt + Vector2.from_angle(TAU * k / n - PI / 2) * 18.0
-	return p.clamp(ARENA.position + Vector2(8, 8), ARENA.end - Vector2(8, 8))
+	return p.clamp(arena.position + Vector2(8, 8), arena.end - Vector2(8, 8))
 
 func _begin_level() -> void:
 	got = 0; lt = 0.0; near_cd.clear(); near_in.clear(); trail.clear()
@@ -227,7 +234,7 @@ func _begin_level() -> void:
 	if level >= 2 and not demo: sound.sfx("sfx_spawn", -4, 1.0, 0)
 
 func _rand_point() -> Vector2:
-	return Vector2(rng.randf_range(ARENA.position.x + 14, ARENA.end.x - 14), rng.randf_range(ARENA.position.y + 14, ARENA.end.y - 14))
+	return Vector2(rng.randf_range(arena.position.x + 14, arena.end.x - 14), rng.randf_range(arena.position.y + 14, arena.end.y - 14))
 
 ## EXTREME puts most shards on a spot one of your echoes will pass through
 func _path_point() -> Vector2:
@@ -237,14 +244,14 @@ func _path_point() -> Vector2:
 	if r.size() < 150: return _rand_point()
 	# not the first two seconds of the path: that's where the echo is right behind you at the start
 	var s: Vector2 = r[rng.randi_range(120, r.size() - 1)] + Vector2(rng.randf_range(-6, 6), rng.randf_range(-6, 6))
-	return s.clamp(ARENA.position + Vector2(14, 14), ARENA.end - Vector2(14, 14))
+	return s.clamp(arena.position + Vector2(14, 14), arena.end - Vector2(14, 14))
 
 func _new_shard() -> void:
 	shard_t = 0.0
 	if daily:
 		# the same sequence for everyone: it depends only on the date, never on where anyone is
 		for tries in 20:
-			var s2 := Vector2(shard_rng.randf_range(ARENA.position.x + 14, ARENA.end.x - 14), shard_rng.randf_range(ARENA.position.y + 14, ARENA.end.y - 14))
+			var s2 := Vector2(shard_rng.randf_range(arena.position.x + 14, arena.end.x - 14), shard_rng.randf_range(arena.position.y + 14, arena.end.y - 14))
 			if s2.distance_to(shard) >= 60.0 or tries == 19:
 				shard = s2; shard_goal = shard; return
 	var best := Vector2.ZERO; var best_n := 999
@@ -341,7 +348,7 @@ func _move_local(dt: float) -> void:
 			if tgt >= 0 and mv.length() < 0.2: mv = (players[tgt]["pos"] - p["pos"]).normalized()
 	p["vel"] = p["vel"].lerp(mv * spd, 1.0 - exp(-dt * 16.0))
 	p["pos"] += p["vel"] * dt
-	p["pos"] = p["pos"].clamp(ARENA.position + Vector2(P_R, P_R), ARENA.end - Vector2(P_R, P_R))
+	p["pos"] = p["pos"].clamp(arena.position + Vector2(P_R, P_R), arena.end - Vector2(P_R, P_R))
 	if p["vel"].length() > 10.0:
 		var tcol: Color = p["col"]
 		match trail_style:
@@ -787,9 +794,9 @@ func start_demo() -> void:
 		for i in 600:
 			a += sin(i * 0.02 + k) * 0.05 + 0.01 * (k + 1)
 			p += Vector2.from_angle(a) * 1.4
-			if p.x < ARENA.position.x + 8 or p.x > ARENA.end.x - 8: a = PI - a
-			if p.y < ARENA.position.y + 8 or p.y > ARENA.end.y - 8: a = -a
-			p = p.clamp(ARENA.position + Vector2(6, 6), ARENA.end - Vector2(6, 6))
+			if p.x < arena.position.x + 8 or p.x > arena.end.x - 8: a = PI - a
+			if p.y < arena.position.y + 8 or p.y > arena.end.y - 8: a = -a
+			p = p.clamp(arena.position + Vector2(6, 6), arena.end - Vector2(6, 6))
 			r.append(p)
 		runs.append({"pts": r, "owner": -1, "lv": k + 1})
 
@@ -841,12 +848,12 @@ func _draw() -> void:
 	# the arena: faint behind the menus, so text never fights the grid
 	var fade := 0.35 if demo else 1.0
 	var gc := Color(0.35, 0.15, 0.6, (0.16 + 0.07 * pulse) * fade)
-	for x in range(int(ARENA.position.x), int(ARENA.end.x) + 1, 12):
-		draw_line(o + Vector2(x, ARENA.position.y), o + Vector2(x, ARENA.end.y), gc, 1.0)
-	for y in range(int(ARENA.position.y), int(ARENA.end.y) + 1, 12):
-		draw_line(o + Vector2(ARENA.position.x, y), o + Vector2(ARENA.end.x, y), gc, 1.0)
+	for x in range(int(arena.position.x), int(arena.end.x) + 1, 12):
+		draw_line(o + Vector2(x, arena.position.y), o + Vector2(x, arena.end.y), gc, 1.0)
+	for y in range(int(arena.position.y), int(arena.end.y) + 1, 12):
+		draw_line(o + Vector2(arena.position.x, y), o + Vector2(arena.end.x, y), gc, 1.0)
 	var wc := Color(1.0, 0.3, 0.85)
-	var r := Rect2(ARENA.position + o, ARENA.size)
+	var r := Rect2(arena.position + o, arena.size)
 	draw_rect(r.grow(2), Color(wc, 0.12 * fade), false, 3.0)
 	draw_rect(r, Color(wc, (0.9 + 0.1 * pulse) * fade), false, 1.0)
 	var me_pos: Vector2 = me().get("pos", Vector2(9999, 9999))

@@ -26,6 +26,7 @@ const REPLAY := 1.0          # solo: the death replay plays this long before the
 var t_ui := 0.0
 var args := {}
 var view := Vector2(384, 216)
+var mp_arena_h := 156.0     # LAN: the host's play-box height, used by everyone in the match
 var ui_oy := 0.0            # on screens taller than 16:9 (iPad, 4:3) the interface sits in a centred 216 px band
 var buttons: Array = []      # [Rect2, Callable] rebuilt every frame by the screen being drawn
 var new_best := false
@@ -200,6 +201,7 @@ func _new_game(role: String, local: int, ros: Array, seed_ := 0, demo := false, 
 	if game: game.queue_free()
 	game = EchoGame.new(); game.name = "Game"; game.sound = sound; game.demo = demo; game.daily = daily
 	add_child(game); move_child(game, 0)
+	game.set_arena_h(EchoGame.ARENA.size.y if demo else (float(mp_arena_h) if role == "client" else _arena_h_here()))
 	if demo: game.start_demo()
 	game.setup(role, local, ros, seed_, mode)
 	if args.has("pu"): game.pu_chance = float(args["pu"])
@@ -406,7 +408,8 @@ func _host_start() -> void:
 	mp_seed = randi() % 1000000 + 1
 	net.info["open"] = false
 	if args.has("mode"): mp_mode = String(args["mode"])
-	h_start.rpc(roster, mp_seed, mp_mode)
+	mp_arena_h = _arena_h_here()
+	h_start.rpc(roster, mp_seed, mp_mode, mp_arena_h)
 	_begin_mp("host", 1, roster, mp_seed, mp_mode)
 
 func _host_mode(m: String) -> void:
@@ -471,8 +474,8 @@ func h_lobby_screen() -> void:
 	sound.play_music("music_title", -6.0)
 
 @rpc("authority", "call_remote", "reliable")
-func h_start(ros: Array, seed_: int, mode := "normal") -> void:
-	roster = ros; mp_mode = mode
+func h_start(ros: Array, seed_: int, mode := "normal", arena_h := 156.0) -> void:
+	roster = ros; mp_mode = mode; mp_arena_h = arena_h
 	_begin_mp("client", multiplayer.get_unique_id(), ros, seed_, mode)
 
 @rpc("authority", "call_remote", "unreliable_ordered")
@@ -1008,6 +1011,13 @@ func _heading(ci: CanvasItem, s: String) -> void:
 ## while playing, the play box grows to fill the space the HUD leaves (same rules, just bigger on screen)
 const HUD_TOP := 34.0
 const HUD_BOTTOM := 12.0
+## how tall the play box can be on this screen at full width (iPad: taller; phones and 16:9: standard)
+func _arena_h_here() -> float:
+	var v := get_viewport_rect().size
+	var aw := v.x - safe_l - safe_r - 8.0
+	var ah := v.y - HUD_TOP - HUD_BOTTOM
+	return clampf(ah / (aw / EchoGame.ARENA.size.x), EchoGame.ARENA.size.y, 240.0)
+
 func _fit_arena() -> void:
 	if not game: return
 	var z := 1.0
@@ -1015,7 +1025,7 @@ func _fit_arena() -> void:
 	if screen in ["play", "paused", "over"] and not game.demo:
 		var aw := view.x - safe_l - safe_r - 8.0
 		var ah := view.y - HUD_TOP - HUD_BOTTOM
-		z = clampf(minf(aw / EchoGame.ARENA.size.x, ah / EchoGame.ARENA.size.y), 1.0, 2.0)
+		z = clampf(minf(aw / game.arena.size.x, ah / game.arena.size.y), 0.5, 2.0)
 		c = Vector2(roundf(safe_l + (view.x - safe_l - safe_r) / 2.0), roundf(HUD_TOP + ah / 2.0))
 	game.zoom = z; game.center = c
 	game.scale = Vector2(z, z)
@@ -1126,7 +1136,7 @@ func _draw_hud(ci: CanvasItem) -> void:
 		ci.draw_polyline(pts + PackedVector2Array([pts[0]]), Color(EchoGame.GOLD, 0.95 if lit else 0.4), 1.0)
 	# time left: a 5 px bar, white, then orange, then flashing red
 	var left := clampf(1.0 - g.lt / g.lvl_time(), 0.0, 1.0)
-	var bw := EchoGame.ARENA.size.x * g.zoom; var bx := g.center.x - bw / 2 if g.center != Vector2.ZERO else w / 2 - bw / 2; var by := minf(h - 8.0, g.center.y + EchoGame.ARENA.end.y * g.zoom + 5.0) if g.center != Vector2.ZERO else h - 8.0
+	var bw := g.arena.size.x * g.zoom; var bx := g.center.x - bw / 2 if g.center != Vector2.ZERO else w / 2 - bw / 2; var by := minf(h - 8.0, g.center.y + g.arena.end.y * g.zoom + 5.0) if g.center != Vector2.ZERO else h - 8.0
 	ci.draw_rect(Rect2(bx, by, bw, 5), Color(1, 1, 1, 0.15))
 	var tc := Color(0.95, 0.95, 1.0)
 	if left < 0.5: tc = Color(1, 0.65, 0.25)
@@ -1533,8 +1543,8 @@ func _draw_card_sq(ci: CanvasItem, S: Vector2) -> void:
 	ci.draw_rect(Rect2(cx - bwid / 2.0, 46, bwid, 13), mc)
 	Art.text(ci, badge, Vector2(cx, 49), Color(0.03, 0.01, 0.07), false, 1, Color(0, 0, 0, 0))
 	# every run you made, as neon trails in the arena
-	var ar := EchoGame.ARENA
-	var k := (S.x - 24.0) / ar.size.x
+	var ar := g.arena
+	var k := minf((S.x - 24.0) / ar.size.x, 162.0 / ar.size.y)
 	var oc := Vector2(cx, 66 + ar.size.y * k / 2.0)
 	var ab := Rect2(oc + ar.position * k, ar.size * k)
 	for x in range(0, int(ab.size.x), 12): ci.draw_line(ab.position + Vector2(x, 0), ab.position + Vector2(x, ab.size.y), Color(0.35, 0.15, 0.6, 0.2), 1.0)
@@ -1556,7 +1566,7 @@ func _draw_card_sq(ci: CanvasItem, S: Vector2) -> void:
 			ci.draw_line(pp + Vector2(-6, -6), pp + Vector2(6, 6), Color(1, 1, 1), 2.0)
 			ci.draw_line(pp + Vector2(-6, 6), pp + Vector2(6, -6), Color(1, 1, 1), 2.0)
 			# the label goes above the X, or below it when the X is at the top edge (clear of the mode badge)
-			var top := oc.y + EchoGame.ARENA.position.y * k
+			var top := oc.y + ar.position.y * k
 			var lp := pp + (Vector2(0, -16) if pp.y - 16.0 > top + 2.0 else Vector2(0, 9))
 			lp.x = clampf(lp.x, 38.0, S.x - 38.0)
 			Art.text(ci, "CAUGHT HERE", lp, Color(1, 1, 1), false, 1)
