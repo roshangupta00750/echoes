@@ -819,9 +819,13 @@ func _show_label(id: int) -> bool:
 	var mp: Dictionary = me()
 	return not mp.is_empty() and players[id]["pos"].distance_to(mp["pos"]) < 50.0
 
+## the play box is drawn zoomed (main sets zoom and where its centre goes on the screen)
+var zoom := 1.0
+var center := Vector2.ZERO
+
 func origin() -> Vector2:
 	var v := get_viewport_rect().size
-	var o := v / 2.0 + Vector2(0, 8)
+	var o := (center if center != Vector2.ZERO else v / 2.0 + Vector2(0, 8)) / zoom
 	if shake > 0.0: o += Vector2(rng.randf_range(-1, 1), rng.randf_range(-1, 1)) * shake * 4.0
 	return o.round()
 

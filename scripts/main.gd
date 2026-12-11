@@ -902,6 +902,7 @@ func _process(dt: float) -> void:
 		var dpi := DisplayServer.screen_get_dpi()
 		if dpi >= 100: stick_r = clampf(7.0 / 25.4 * dpi * k, 11.0, 22.0)
 	crt.size = view
+	_fit_arena()
 	var mv := _movement()
 	if (args.has("autoplay") or args.has("host") or args.has("join")) and game and not game.demo and (game.me().get("alive", false) or game.me().get("zombie", false)):
 		mv = game._demo_move()
@@ -1004,6 +1005,21 @@ func _button(ci: CanvasItem, r: Rect2, label: String, f: Callable, on := false, 
 func _heading(ci: CanvasItem, s: String) -> void:
 	Art.text(ci, s, Vector2(view.x / 2, 6), Color(1, 0.4, 0.85), true, 1)
 
+## while playing, the play box grows to fill the space the HUD leaves (same rules, just bigger on screen)
+const HUD_TOP := 34.0
+const HUD_BOTTOM := 12.0
+func _fit_arena() -> void:
+	if not game: return
+	var z := 1.0
+	var c := Vector2.ZERO
+	if screen in ["play", "paused", "over"] and not game.demo:
+		var aw := view.x - safe_l - safe_r - 8.0
+		var ah := view.y - HUD_TOP - HUD_BOTTOM
+		z = clampf(minf(aw / EchoGame.ARENA.size.x, ah / EchoGame.ARENA.size.y), 1.0, 2.0)
+		c = Vector2(roundf(safe_l + (view.x - safe_l - safe_r) / 2.0), roundf(HUD_TOP + ah / 2.0))
+	game.zoom = z; game.center = c
+	game.scale = Vector2(z, z)
+
 func _draw_ui(ci: CanvasItem) -> void:
 	buttons.clear()
 	ui_oy = 0.0
@@ -1018,7 +1034,8 @@ func _draw_ui(ci: CanvasItem) -> void:
 		buttons.append([Rect2(Vector2.ZERO, view), func(): card_open = false])
 		return
 	var full_h := view.y
-	ui_oy = floorf(maxf(0.0, full_h - 216.0) / 2.0)
+	# menus sit in a centred 216 px band on tall screens; play uses the whole height
+	ui_oy = 0.0 if screen == "play" else floorf(maxf(0.0, full_h - 216.0) / 2.0)
 	view.y = full_h - 2.0 * ui_oy
 	ci.draw_set_transform(Vector2(0, ui_oy))
 	_draw_screen(ci)
@@ -1109,7 +1126,7 @@ func _draw_hud(ci: CanvasItem) -> void:
 		ci.draw_polyline(pts + PackedVector2Array([pts[0]]), Color(EchoGame.GOLD, 0.95 if lit else 0.4), 1.0)
 	# time left: a 5 px bar, white, then orange, then flashing red
 	var left := clampf(1.0 - g.lt / g.lvl_time(), 0.0, 1.0)
-	var bw := 330.0; var bx := w / 2 - bw / 2; var by := h - 8.0
+	var bw := EchoGame.ARENA.size.x * g.zoom; var bx := g.center.x - bw / 2 if g.center != Vector2.ZERO else w / 2 - bw / 2; var by := minf(h - 8.0, g.center.y + EchoGame.ARENA.end.y * g.zoom + 5.0) if g.center != Vector2.ZERO else h - 8.0
 	ci.draw_rect(Rect2(bx, by, bw, 5), Color(1, 1, 1, 0.15))
 	var tc := Color(0.95, 0.95, 1.0)
 	if left < 0.5: tc = Color(1, 0.65, 0.25)
