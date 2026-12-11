@@ -916,6 +916,15 @@ func _process(dt: float) -> void:
 	ui.queue_redraw()
 
 func _test_hooks() -> void:
+	# test: --press_at=X,Y taps the screen there once (game pixels), through the same path as a finger
+	if args.has("press_at") and t_ui >= float(args.get("press_after", "3")) and not has_meta("pressed"):
+		set_meta("pressed", 1)
+		var xy := String(args["press_at"]).split(",")
+		var tp := Vector2(float(xy[0]), float(xy[1]) + ui_oy)
+		for down in [true, false]:
+			var ev := InputEventScreenTouch.new(); ev.index = 0; ev.position = tp; ev.pressed = down
+			_input(ev)
+		print("pressed ", tp, " on ", screen)
 	# test: --over_shots=DIR saves the death replay and the results screen
 	if args.has("over_shots") and screen == "over" and not game.multi():
 		if t_ui - over_at > 0.5 and not has_meta("s1"):
