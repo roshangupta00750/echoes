@@ -143,7 +143,7 @@ names, so switching gives you a second copy with its own progress.
 - **Modes:** Normal, Hard and Extreme. In Extreme the newest echo hunts you and shards drift if you wait. Each mode opens by clearing level 6 of the one before.
 - **Goals:** a Daily Run with the same start for everyone and a daily streak, 14 missions, bronze/silver/gold medals at levels 5/10/15, and unlockable trails and echo colours.
 - **Fair deaths:** safe spawns, rings on resting echoes, path previews at 3-2-1, and a replay of the past self that caught you.
-- **LAN multiplayer** on the same Wi-Fi or hotspot: everyone's runs become echoes for everyone. Get caught and you come back as a **zombie** that hunts the living. Last human standing wins.
+- **LAN multiplayer** on the same Wi-Fi or hotspot: everyone's runs become echoes for everyone. Get caught and you come back as a **zombie** that hunts the living and eats shards to get faster. Grab a rare **shield** or **invisibility** power-up to survive. When the last human falls, the most points wins.
 - **Controls:** touch (a floating stick), tilt, or tilt to steer and touch to go, with a 3-step tilt calibration.
 - **Sharing:** a 1080×1080 score card that draws every one of your past runs, shared through the phone's share menu (Android, iPhone and iPad).
 - No ads, no accounts, no analytics, no tracking.

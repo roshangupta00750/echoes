@@ -25,6 +25,16 @@ const SHARD_DRIFT := 22.0
 const ZOMBIE_SPEED := 0.9          # of a human's speed
 const ZOMBIE_GRACE := 1.5          # seconds a new zombie must wait before it can catch anyone
 const ZOMBIE_PTS := 300            # x level, for each person a zombie catches
+const ZOMBIE_MAX := 1.3            # a zombie's top speed (x a human's), however much it eats
+const ZOMBIE_LV := 0.02            # zombies get this much faster every level
+const ZEAT_SPD := 0.1              # each shard a zombie eats: +0.1 speed
+const ZEAT_PTS := 150              # x level, a shard eaten by a zombie (double on levels 5, 10, 15 ...)
+## LAN power-ups: rare, only for living players, and they last 30 s (into the next level, too)
+const PU_CHANCE := 0.3             # chance a level has one
+const PU_LIFE := 7.0               # seconds it waits to be picked up
+const PU_TIME := 30.0              # seconds it lasts
+const PU_R := 10.0                 # pick-up reach
+const PU_COLS := {"shield": Color(0.45, 0.8, 1.0), "invis": Color(0.85, 0.85, 1.0)}
 const LUNGE_RANGE := 34.0          # a zombie this close to a human lunges at them
 const LUNGE_T := 0.35
 const LUNGE_SPEED := 1.75          # x a human's speed, during a lunge
@@ -83,6 +93,13 @@ var zclaim_at := {}
 var hues: Array = HUES             # the echo colours (the player's chosen palette, in solo)
 var trail_style := "classic"       # the player's chosen trail: classic, spark, gold, rainbow                # local zombie: victim id -> when I last claimed a catch
 var winner := -1
+var pu_type := ""                  # LAN: the power-up waiting in the arena ("" when none): shield, invis
+var pu_pos := Vector2.ZERO
+var pu_n := 0                      # counts power-ups, so a claim names the right one
+var pu_t := 0.0                    # how long it has waited
+var pu_at := -1.0                  # host: when in this level one appears (-1: none this level)
+var pu_sent := -1                  # client: which power-up I've already claimed
+var pu_chance := PU_CHANCE         # tests can raise it
 var rng := RandomNumberGenerator.new()
 var beat := 0.0
 var bpm := 128.0
@@ -101,6 +118,7 @@ func setup(role_: String, local: int, roster: Array, seed_ := 0, mode_ := "norma
 		var id: int = r[0]
 		order.append(id)
 		players[id] = {"pos": Vector2.ZERO, "vel": Vector2.ZERO, "alive": true, "zombie": false, "grace": 0.0, "score": 0, "got": 0,
+			"zfed": 0, "shield": 0.0, "invis": 0.0,
 			"col": P_COLS[i % P_COLS.size()], "name": String(r[1]), "rec": PackedVector2Array(), "target": Vector2.ZERO,
 			"seen": Time.get_ticks_msec()}
 	_begin_level()
@@ -108,6 +126,12 @@ func setup(role_: String, local: int, roster: Array, seed_ := 0, mode_ := "norma
 func me() -> Dictionary: return players.get(local_id, {})
 func score_of(id: int) -> int: return int(players[id]["score"]) if players.has(id) else 0
 func multi() -> bool: return role != "solo"
+## a zombie's speed (x a human's): a little faster every level, +0.1 for every shard it has eaten, at most 1.3
+func zombie_speed(id: int) -> float:
+	var p: Dictionary = players.get(id, {})
+	return minf(ZOMBIE_MAX, ZOMBIE_SPEED + ZOMBIE_LV * (level - 1) + ZEAT_SPD * int(p.get("zfed", 0)))
+func shielded(id: int) -> bool: return players.has(id) and float(players[id].get("shield", 0.0)) > 0.0
+func invisible(id: int) -> bool: return players.has(id) and float(players[id].get("invis", 0.0)) > 0.0
 func alive_count() -> int:
 	var n := 0
 	for id in order: if players[id]["alive"]: n += 1
@@ -198,6 +222,8 @@ func _begin_level() -> void:
 		var p: Dictionary = players[id]
 		p["pos"] = spawn_pos(id); p["target"] = p["pos"]; p["vel"] = Vector2.ZERO; p["rec"] = PackedVector2Array(); p["got"] = 0
 	if role != "client": _new_shard()
+	pu_type = ""; pu_t = 0.0; pu_sent = -1
+	pu_at = rng.randf_range(2.0, 7.0) if multi() and role == "host" and not demo and rng.randf() < pu_chance else -1.0
 	if level >= 2 and not demo: sound.sfx("sfx_spawn", -4, 1.0, 0)
 
 func _rand_point() -> Vector2:
@@ -302,7 +328,7 @@ func _move_local(dt: float) -> void:
 	if p.is_empty() or not (p["alive"] or p["zombie"]): return
 	var mv := move_in.limit_length(1.0)
 	if demo: mv = _demo_move()
-	var spd := SPEED * (ZOMBIE_SPEED if p["zombie"] else 1.0)
+	var spd := SPEED * (zombie_speed(local_id) if p["zombie"] else 1.0)
 	if p["zombie"]:
 		# a zombie that gets close lunges, by itself: no extra button, and humans in the open can be caught
 		lunge_cd = maxf(0.0, lunge_cd - dt)
@@ -336,8 +362,9 @@ func _play(dt: float) -> void:
 		var p: Dictionary = players[id]
 		if p["alive"]: p["rec"].append(p["pos"])
 		if p["zombie"]: p["grace"] = maxf(0.0, float(p["grace"]) - dt)
+	if multi(): _powerup_tick(dt)
 	# zombies: the host judges itself, and its own zombie's catches (clients report in, like with the echoes)
-	if multi() and players.has(local_id) and players[local_id]["alive"]:
+	if multi() and players.has(local_id) and players[local_id]["alive"] and not shielded(local_id):
 		var z := zombie_touching(local_id)
 		if z >= 0: _caught(local_id, -1, z)
 	if multi(): _zombie_claims()
@@ -358,7 +385,7 @@ func _play(dt: float) -> void:
 			var d: float = echo_at(i).distance_to(p["pos"])
 			# every player is judged on their own screen (the host for itself, clients report in),
 			# so nobody is caught by network lag
-			if d < P_R + g_r() - 0.5 and (role != "host" or id == local_id):
+			if d < P_R + g_r() - 0.5 and (role != "host" or id == local_id) and not shielded(id):
 				_caught(id, i); break
 			# a near miss is a pass: in close, then out again. Hovering behind an echo doesn't pay.
 			var key := str(id) + ":" + str(i)
@@ -376,10 +403,10 @@ func _play(dt: float) -> void:
 	if mode == "extreme" and shard_t > SHARD_STILL:
 		shard = shard.move_toward(shard_goal, SHARD_DRIFT * dt)
 		if shard.distance_to(shard_goal) < 1.0: shard_goal = _path_point()
-	# the shard: whoever touches its glow first
+	# the shard: whoever touches its glow first. In LAN a zombie can eat it too.
 	for id in order:
 		var p: Dictionary = players[id]
-		if not p["alive"]: continue
+		if not (p["alive"] or (multi() and p["zombie"])): continue
 		if role == "host" and id != local_id: continue      # clients claim their own shards
 		if p["pos"].distance_to(shard) < PICK_R:
 			if _take(id): return
@@ -392,19 +419,26 @@ func _play(dt: float) -> void:
 		if multi():
 			# hiding doesn't win: when time runs out, a human who took no shard this level turns
 			for id in order.duplicate():
-				if players[id]["alive"] and int(players[id]["got"]) == 0:
+				if players[id]["alive"] and int(players[id]["got"]) == 0 and not shielded(id):
 					_caught(id, -1, -1)
 					if state != "play": return
 			_clear(true)
 		else: _caught(local_id, -1)
 
-## a player takes the shard. true when that cleared the level.
+## a player takes the shard (a zombie eats it). true when that cleared the level.
 func _take(id: int) -> bool:
 	var p: Dictionary = players[id]
-	got += 1; p["got"] += 1
-	p["score"] += 100 * level
-	if id == local_id: sc_shards += 100 * level
-	_emit("shard", {"id": id, "n": got, "at": shard})
+	got += 1
+	var pts := 100 * level
+	if p["zombie"]:
+		# a zombie eats it: points (double every 5th level) and +0.1 speed, up to the cap
+		pts = ZEAT_PTS * level * (2 if level % 5 == 0 else 1)
+		p["zfed"] = int(p["zfed"]) + 1
+	else:
+		p["got"] += 1
+	p["score"] += pts
+	if id == local_id: sc_shards += pts
+	_emit("shard", {"id": id, "n": got, "at": shard, "z": p["zombie"], "pts": pts, "spd": zombie_speed(id) if p["zombie"] else 1.0})
 	if got >= SHARDS: _clear(); return true
 	_new_shard()
 	return false
@@ -412,7 +446,7 @@ func _take(id: int) -> bool:
 func _nearest_human(id: int) -> int:
 	var best := -1; var bd := 1e9
 	for h in order:
-		if h == id or not players[h]["alive"]: continue
+		if h == id or not players[h]["alive"] or invisible(h) or shielded(h): continue
 		var d: float = players[h]["pos"].distance_to(players[id]["pos"])
 		if d < bd: bd = d; best = h
 	return best
@@ -423,7 +457,7 @@ func _zombie_claims() -> void:
 	if p.is_empty() or not p.get("zombie", false) or float(p["grace"]) > 0.0: return
 	var now := Time.get_ticks_msec()
 	for h in order:
-		if h == local_id or not players[h]["alive"]: continue
+		if h == local_id or not players[h]["alive"] or shielded(h): continue
 		if players[h]["pos"].distance_to(p["pos"]) < P_R * 2.0 + 2.0 and now - int(zclaim_at.get(h, -9999)) > 400:
 			zclaim_at[h] = now
 			if role == "host": remote_zcatch(local_id, h)
@@ -432,12 +466,13 @@ func _zombie_claims() -> void:
 ## host: zombie z says it caught v. Checked against the host's own view, with some room for lag.
 func remote_zcatch(z: int, v: int) -> void:
 	if role != "host" or state != "play" or not players.has(z) or not players.has(v): return
-	if not players[z]["zombie"] or float(players[z]["grace"]) > 0.0 or not players[v]["alive"]: return
+	if not players[z]["zombie"] or float(players[z]["grace"]) > 0.0 or not players[v]["alive"] or shielded(v): return
 	if players[z]["pos"].distance_to(players[v]["pos"]) < P_R * 2.0 + 16.0: _caught(v, -1, z)
 
 ## the zombie (if any) touching living player id right now
 func zombie_touching(id: int) -> int:
 	var me_p: Dictionary = players[id]
+	if shielded(id): return -1
 	for zid in order:
 		if zid == id: continue
 		var z: Dictionary = players[zid]
@@ -447,13 +482,13 @@ func zombie_touching(id: int) -> int:
 
 ## host: a client says an echo (by) or a zombie (z) caught it, or that it took shard number n
 func remote_caught(id: int, by: int, z := -1) -> void:
-	if role != "host" or state != "play" or not players.has(id) or not players[id]["alive"]: return
+	if role != "host" or state != "play" or not players.has(id) or not players[id]["alive"] or shielded(id): return
 	if z >= 0 and players.has(z) and players[z]["zombie"]: _caught(id, -1, z)
 	elif by >= 0 and by < runs.size(): _caught(id, by)
 
 func remote_take(id: int, n: int) -> void:
 	# the shard number must match, and the player must be near it in the host's view too
-	if role == "host" and state == "play" and players.has(id) and players[id]["alive"] and got == n \
+	if role == "host" and state == "play" and players.has(id) and (players[id]["alive"] or players[id]["zombie"]) and got == n \
 			and players[id]["pos"].distance_to(shard) < PICK_R + 26.0:
 		_take(id)
 
@@ -461,8 +496,9 @@ func _caught(id: int, by: int, z := -1) -> void:
 	var p: Dictionary = players[id]
 	p["alive"] = false
 	if multi():
-		# not out: a zombie now, still steered by them
+		# not out: a zombie now, still steered by them. Any power-up ends.
 		p["zombie"] = true; p["grace"] = ZOMBIE_GRACE
+		p["shield"] = 0.0; p["invis"] = 0.0
 		if z >= 0 and players.has(z):
 			players[z]["score"] += ZOMBIE_PTS * level
 			print("ZOMBIE CATCH level %d: %s caught %s" % [level, players[z]["name"], p["name"]])
@@ -473,7 +509,8 @@ func _caught(id: int, by: int, z := -1) -> void:
 	# keep what she did this level as an echo, even cut short, but only from the next level:
 	# appearing halfway along its path right now could land it on someone
 	if p["rec"].size() > 30: dead_runs.append([p["rec"], id])
-	if alive_count() <= (1 if order.size() > 1 else 0):
+	# the match goes on until the last human is a zombie too; then the most points wins
+	if alive_count() <= 0:
 		_over()
 
 func _clear(timeout := false) -> void:
@@ -498,11 +535,58 @@ func _add_run(pts: PackedVector2Array, owner: int) -> void:
 
 func _over() -> void:
 	state = "over"; state_t = 0.0
+	pu_type = ""
+	# solo: no winner. LAN: everyone is a zombie now, and the most points wins (ties: whoever joined first)
 	winner = -1
-	for id in order:
-		if players[id]["alive"]: winner = id
-	if winner >= 0: players[winner]["score"] += 500 * level
+	if multi():
+		var best := -1
+		for id in order:
+			if int(players[id]["score"]) > best: best = int(players[id]["score"]); winner = id
 	_emit("over", {"winner": winner})
+
+# ------------------------------------------------------------------ LAN power-ups
+## host: count down shields and invisibility, put a power-up out (rarely), and take it for whoever touches it
+func _powerup_tick(dt: float) -> void:
+	for id in order:
+		var p: Dictionary = players[id]
+		for k in ["shield", "invis"]:
+			if float(p[k]) > 0.0:
+				p[k] = maxf(0.0, float(p[k]) - dt)
+				if p[k] == 0.0 and role == "host": _emit("pu_end", {"id": id, "type": k})
+	if role != "host": return
+	if pu_type == "" and pu_at >= 0.0 and lt >= pu_at and alive_count() > 0:
+		pu_at = -1.0
+		pu_type = "shield" if rng.randf() < 0.5 else "invis"
+		pu_pos = _rand_point(); pu_t = 0.0; pu_n += 1
+		for tries in 20:
+			var ok := true
+			for i in runs.size():
+				if pu_pos.distance_to(echo_at(i, lt)) < 30.0: ok = false
+			if pu_pos.distance_to(shard) < 40.0: ok = false
+			if ok: break
+			pu_pos = _rand_point()
+		_emit("pu_spawn", {"type": pu_type, "at": pu_pos, "n": pu_n})
+	if pu_type == "": return
+	pu_t += dt
+	if pu_t > PU_LIFE:
+		pu_type = ""; _emit("pu_gone", {"at": pu_pos})
+		return
+	# the host takes its own; clients claim theirs (remote_pu)
+	var me_p := me()
+	if not me_p.is_empty() and me_p["alive"] and me_p["pos"].distance_to(pu_pos) < PU_R:
+		_give_pu(local_id)
+
+func _give_pu(id: int) -> void:
+	var t := pu_type
+	pu_type = ""
+	players[id][t] = PU_TIME
+	_emit("pu_take", {"id": id, "type": t, "at": pu_pos})
+
+## host: a client says it touched power-up number n
+func remote_pu(id: int, n: int) -> void:
+	if role == "host" and state == "play" and pu_type != "" and n == pu_n and players.has(id) and players[id]["alive"] \
+			and players[id]["pos"].distance_to(pu_pos) < PU_R + 26.0:
+		_give_pu(id)
 
 ## every event: effects and sound here, and (host) the same event sent on to the clients by main
 func _emit(kind: String, d: Dictionary) -> void:
@@ -516,6 +600,10 @@ func on_event(kind: String, d: Dictionary) -> void:
 			rings.append([d["at"], 0.45, GOLD, 22.0])
 			var mine: bool = d["id"] == local_id
 			if not demo: sound.sfx("sfx_shard%d" % clampi(int(d["n"]), 1, 5), -3 if mine else -9, 1.0, 0)
+			if d.get("z", false):
+				_burst(d["at"], ZCOL, 14)
+				var who: String = "YOU" if mine else (String(players[d["id"]]["name"]) if players.has(d["id"]) else "ZOMBIE")
+				popups.append({"p": d["at"] + Vector2(0, -12), "s": "%s ATE +%d  SPEED %.1fx" % [who, int(d.get("pts", 0)), float(d.get("spd", 1.0))], "life": 1.2, "col": ZCOL})
 			if mine:
 				_buzz(25); hit_stop = maxf(hit_stop, 0.045)
 				_burst(d["at"], Color(1, 1, 0.8), 10)
@@ -547,6 +635,25 @@ func on_event(kind: String, d: Dictionary) -> void:
 			if d.get("timeout", false): popups.append({"p": Vector2(0, -30), "s": "TIME!", "life": 1.2, "col": Color(1, 0.5, 0.5)})
 		"over":
 			flash = 0.4
+		"pu_spawn":
+			rings.append([d["at"], 0.6, PU_COLS.get(d["type"], Color.WHITE), 30.0])
+			if not demo: sound.sfx("sfx_spawn", -6, 1.5, 0)
+		"pu_take":
+			var pc: Color = PU_COLS.get(d["type"], Color.WHITE)
+			_burst(d["at"], pc, 24)
+			rings.append([d["at"], 0.5, pc, 28.0])
+			var word: String = "SHIELD 30s" if d["type"] == "shield" else "INVISIBLE 30s"
+			if d["id"] == local_id:
+				_buzz(60)
+				popups.append({"p": d["at"] + Vector2(0, -12), "s": word + "!", "life": 1.4, "col": pc})
+				if not demo: sound.sfx("sfx_best", -6, 1.2, 0)
+			elif players.has(d["id"]) and d["type"] == "shield":
+				popups.append({"p": d["at"] + Vector2(0, -12), "s": players[d["id"]]["name"] + " SHIELD", "life": 1.2, "col": pc})
+		"pu_end":
+			if d["id"] == local_id:
+				popups.append({"p": me().get("pos", Vector2.ZERO) + Vector2(0, -12), "s": ("SHIELD" if d["type"] == "shield" else "INVISIBLE") + " OVER", "life": 1.2, "col": Color(1, 0.6, 0.6)})
+		"pu_gone":
+			rings.append([d["at"], 0.4, Color(1, 1, 1, 0.5), 12.0])
 
 func _buzz(ms: int) -> void:
 	if OS.has_feature("mobile") and not demo: Input.vibrate_handheld(ms, 0.6)
@@ -562,18 +669,18 @@ func remove_player(id: int) -> void:
 	players[id]["zombie"] = false              # gone: not even a zombie
 	if players[id]["alive"] and state in ["play", "ready", "clear"]:
 		players[id]["alive"] = false
-		if alive_count() <= (1 if order.size() > 1 else 0) and role == "host": _over()
+		if alive_count() <= 0 and role == "host": _over()
 
 func snapshot() -> Array:
 	var ps: Array = []
 	for id in order:
 		var p: Dictionary = players[id]
-		ps.append([id, p["pos"], p["alive"], p["score"], p["got"], p["zombie"], p["grace"]])
+		ps.append([id, p["pos"], p["alive"], p["score"], p["got"], p["zombie"], p["grace"], p["zfed"], p["shield"], p["invis"]])
 	var offs: Array = []
 	for i in runs.size():
 		var off: Vector2 = runs[i].get("off", Vector2.ZERO)
 		if off != Vector2.ZERO: offs.append([i, off])
-	return [lt, state, state_t, level, shard, got, ps, runs.size(), winner, offs, shard_t, origin_pt]
+	return [lt, state, state_t, level, shard, got, ps, runs.size(), winner, offs, shard_t, origin_pt, pu_type, pu_pos, pu_n]
 
 # ------------------------------------------------------------------ network: client side
 var snap_lt := 0.0
@@ -585,6 +692,7 @@ func apply_snapshot(s: Array) -> void:
 	state = s[1]; level = s[3]; shard = s[4]; got = s[5]; winner = s[8]
 	for r in runs: r["off"] = Vector2.ZERO
 	if s.size() > 11: origin_pt = s[11]
+	if s.size() > 14: pu_type = s[12]; pu_pos = s[13]; pu_n = s[14]
 	if s.size() > 10:
 		shard_t = s[10]
 		for row in s[9]:
@@ -597,6 +705,7 @@ func apply_snapshot(s: Array) -> void:
 		elif not row[2] and p["alive"]: pass
 		p["alive"] = row[2]; p["score"] = row[3]; p["got"] = row[4]
 		if row.size() > 6: p["zombie"] = row[5]; p["grace"] = row[6]
+		if row.size() > 9: p["zfed"] = row[7]; p["shield"] = row[8]; p["invis"] = row[9]
 	if level != was_level or not players.get(local_id, {}).get("alive", true):
 		self_out = false
 	if level != was_level:
@@ -617,6 +726,7 @@ func _client_tick(dt: float) -> void:
 		var p := me()
 		if not p.is_empty() and p["alive"] and not self_out:
 			for i in runs.size():
+				if shielded(local_id): break
 				if ghost_live(i, lt) and echo_at(i).distance_to(p["pos"]) < P_R + g_r() - 0.5:
 					self_out = true; emit_signal("report", "died", {"by": i, "z": -1}); break
 			if not self_out:
@@ -624,9 +734,17 @@ func _client_tick(dt: float) -> void:
 				if zt >= 0: self_out = true; emit_signal("report", "died", {"by": -1, "z": zt})
 			if not self_out and p["pos"].distance_to(shard) < PICK_R and take_sent != got:
 				take_sent = got; emit_signal("report", "take", {"n": got})
+			if not self_out and pu_type != "" and pu_sent != pu_n and p["pos"].distance_to(pu_pos) < PU_R:
+				pu_sent = pu_n; emit_signal("report", "pu", {"n": pu_n})
+		elif not p.is_empty() and p.get("zombie", false) and p["pos"].distance_to(shard) < PICK_R and take_sent != got:
+			# a zombie eats the shard
+			take_sent = got; emit_signal("report", "take", {"n": got})
 		_zombie_claims()
 		var pz := me()
 		if not pz.is_empty() and pz.get("zombie", false): pz["grace"] = maxf(0.0, float(pz["grace"]) - dt)
+		for id in order:
+			for k in ["shield", "invis"]:
+				if float(players[id].get(k, 0.0)) > 0.0: players[id][k] = maxf(0.0, float(players[id][k]) - dt)
 	if state == "ready":
 		var c := 3 - int(state_t / 0.4)
 		if c != last_tick and c > 0: last_tick = c; sound.sfx("sfx_tick", -6, 1.0, 0)
@@ -641,11 +759,15 @@ func _demo_move() -> Vector2:
 	if p.get("zombie", false):
 		var best := Vector2.ZERO; var bd := 1e9
 		for id in order:
-			if id != local_id and players[id]["alive"]:
+			if id != local_id and players[id]["alive"] and not invisible(id):
 				var dd: float = players[id]["pos"].distance_to(p["pos"])
 				if dd < bd: bd = dd; best = players[id]["pos"] - p["pos"]
+		# in LAN a zombie also goes for the shard when it's nearer than anyone to catch
+		if multi() and shard.distance_to(p["pos"]) < bd * 0.8: best = shard - p["pos"]
 		return best.normalized()
-	var v: Vector2 = (shard - p["pos"]).normalized()
+	var goal := shard
+	if multi() and pu_type != "" and pu_pos.distance_to(p["pos"]) < shard.distance_to(p["pos"]) * 1.2: goal = pu_pos
+	var v: Vector2 = (goal - p["pos"]).normalized()
 	for i in runs.size():
 		# where the echo is now, and where it will be in a moment (a person sees it coming)
 		for la in [0.0, 0.25]:
@@ -804,6 +926,17 @@ func _draw() -> void:
 		for k in 4: pts.append(sp + Vector2.from_angle(a + k * PI / 2) * (5.0 + pulse * 1.5))
 		draw_colored_polygon(pts, Color(GOLD, 0.95))
 		draw_polyline(pts + PackedVector2Array([pts[0]]), Color(1, 1, 0.85), 1.0)
+	# a power-up: a pulsing bubble with a letter, so it never reads as a shard, an echo or a player
+	if pu_type != "" and state == "play":
+		var uc: Color = PU_COLS.get(pu_type, Color.WHITE)
+		var up := o + pu_pos
+		var bob := sin(beat * PI) * 1.5
+		var fade_out := 1.0 if PU_LIFE - pu_t > 2.0 or int(beat * 6.0) % 2 == 0 else 0.4
+		draw_circle(up, 12.0 + pulse * 2.0, Color(uc, 0.1 * fade_out))
+		draw_arc(up, 8.0 + bob * 0.3, 0, TAU, 24, Color(uc, 0.95 * fade_out), 1.5)
+		if pu_type == "invis":
+			for k in 8: draw_arc(up, 5.5, k * TAU / 8.0 + beat, k * TAU / 8.0 + beat + 0.4, 4, Color(uc, 0.9 * fade_out), 1.0)
+		Art.text(self, "S" if pu_type == "shield" else "?", up + Vector2(0, -3), Color(1, 1, 1, fade_out), false, 1, Color(0, 0, 0, 0))
 	# trails and players: a white-hot core in a coloured ring, with a tick for where you're heading
 	for t in trail:
 		if trail_style == "spark" and not multi(): draw_rect(Rect2((o + t[0]).round(), Vector2(1, 1)), Color(t[2], t[1] / 0.35))
@@ -823,12 +956,31 @@ func _draw() -> void:
 			for k in 3: draw_rect(Rect2(zp + Vector2(-3 + k * 2.5, -0.5), Vector2(1, 2)), Color(ZCOL, za))   # teeth
 			if lunge_t > 0.0 and id == local_id: draw_rect(sq.grow(2), Color(ZCOL, 0.8), false, 1.0)
 			if _show_label(id):
-				var zl: String = ("YOU" if id == local_id else String(p["name"])) + " (ZOMBIE)"
+				var zl: String = ("YOU" if id == local_id else String(p["name"])) + " (ZOMBIE %.1fx)" % zombie_speed(id)
 				Art.text(self, zl, zp + Vector2(0, -15), Color(ZCOL, 0.9), false, 1)
 			continue
 		if not p["alive"]: continue
+		# invisible: gone from everyone else's screen; you see yourself as a ghostly outline
+		var inv := invisible(id)
+		if inv and id != local_id: continue
 		var pc: Color = p["col"]
 		var pp: Vector2 = o + p["pos"]
+		if shielded(id):
+			var sf := float(p["shield"]) / PU_TIME
+			var sc2: Color = PU_COLS["shield"]
+			var blink := 1.0 if float(p["shield"]) > 3.0 or int(beat * 8.0) % 2 == 0 else 0.3
+			draw_circle(pp, P_R + 6.0, Color(sc2, 0.12 * blink))
+			for k in 6:
+				var a0 := beat * 0.9 + k * TAU / 6.0
+				draw_arc(pp, P_R + 5.0, a0, a0 + 0.7, 5, Color(sc2, 0.9 * blink), 1.0)
+			if id == local_id: draw_arc(pp, P_R + 8.0, -PI / 2, -PI / 2 + TAU * sf, 24, Color(sc2, 0.6), 1.0)
+		if inv:
+			var ic: Color = PU_COLS["invis"]
+			var blink2 := 0.55 if float(p["invis"]) > 3.0 or int(beat * 8.0) % 2 == 0 else 0.2
+			draw_arc(pp, P_R + 1.5, 0, TAU, 16, Color(ic, blink2), 1.0)
+			draw_arc(pp, P_R + 8.0, -PI / 2, -PI / 2 + TAU * float(p["invis"]) / PU_TIME, 24, Color(ic, 0.5), 1.0)
+			Art.text(self, "INVISIBLE", pp + Vector2(0, -14), Color(ic, 0.6), false, 1)
+			continue
 		draw_circle(pp, P_R * 2.8, Color(pc, 0.1))
 		draw_circle(pp, P_R * 1.8, Color(pc, 0.24))
 		draw_circle(pp, P_R + 1.6, Color(1, 1, 1))

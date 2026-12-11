@@ -79,7 +79,7 @@ const MISSIONS := [
 	["regular", "REGULAR", "PLAY 25 RUNS"],
 	["daily", "DAILY HABIT", "3-DAY STREAK"],
 	["party", "PARTY", "LAN, 3+ PLAYERS"],
-	["winner", "SURVIVOR", "WIN A LAN MATCH"],
+	["winner", "CHAMPION", "WIN A LAN MATCH"],
 	["share", "SHOW OFF", "SHARE A SCORE"]]
 var tip := ""
 var tip_t := 0.0
@@ -198,6 +198,7 @@ func _new_game(role: String, local: int, ros: Array, seed_ := 0, demo := false, 
 	add_child(game); move_child(game, 0)
 	if demo: game.start_demo()
 	game.setup(role, local, ros, seed_, mode)
+	if args.has("pu"): game.pu_chance = float(args["pu"])
 	game.event.connect(_on_game_event)
 	game.report.connect(_on_report)
 	tilt_have = false
@@ -279,7 +280,7 @@ func _local_event(kind: String, d: Dictionary) -> void:
 			if d["id"] == game.local_id:
 				_stat("caught" if int(d.get("by", -1)) >= 0 or int(d.get("z", -1)) >= 0 else "timeups", 1)
 				if not game.multi(): _solo_over()
-				else: _tip("YOU'RE A ZOMBIE NOW.  CATCH THE OTHERS!")
+				else: _tip("ZOMBIE!  CATCH PLAYERS, EAT SHARDS FOR POINTS AND SPEED.")
 		"over":
 			_mp_over()
 
@@ -490,6 +491,11 @@ func _on_report(kind: String, d: Dictionary) -> void:
 	if kind == "died": c_died.rpc_id(1, int(d["by"]), int(d.get("z", -1)))
 	elif kind == "take": c_take.rpc_id(1, int(d["n"]))
 	elif kind == "zcatch": c_zcatch.rpc_id(1, int(d["v"]))
+	elif kind == "pu": c_pu.rpc_id(1, int(d["n"]))
+
+@rpc("any_peer", "call_remote", "reliable")
+func c_pu(n: int) -> void:
+	if game and game.role == "host": game.remote_pu(multiplayer.get_remote_sender_id(), n)
 
 @rpc("any_peer", "call_remote", "reliable")
 func c_died(by: int, z := -1) -> void:
@@ -1335,10 +1341,10 @@ func _draw_mp_over(ci: CanvasItem) -> void:
 	var a := clampf((t_ui - over_at) / 0.8, 0.0, 1.0)
 	ci.draw_rect(_full(), Color(0.02, 0, 0.05, 0.86 * a))
 	var g := game
-	var title := "NOBODY SURVIVED"
+	var title := "NO WINNER"
 	if g.winner >= 0: title = "YOU WIN!" if g.winner == g.local_id else "%s WINS" % g.players[g.winner]["name"]
 	Art.text(ci, title, Vector2(w / 2, 10), Color(1, 0.85, 0.3, a) if g.winner == g.local_id else Color(1, 0.4, 0.7, a), true, 1)
-	Art.text(ci, "%s  -  LAST HUMAN STANDING AFTER LEVEL %d" % [EchoGame.MODE_NAMES[g.mode], g.level], Vector2(w / 2, 30), Color(EchoGame.MODE_COLS[g.mode], a), false, 1)
+	Art.text(ci, "%s  -  ALL ZOMBIES AT LEVEL %d  -  MOST POINTS WINS" % [EchoGame.MODE_NAMES[g.mode], g.level], Vector2(w / 2, 30), Color(EchoGame.MODE_COLS[g.mode], a), false, 1)
 	var ids := _mp_ranked()
 	var y := 46.0
 	for i in ids.size():
@@ -1508,7 +1514,7 @@ func _draw_card_sq(ci: CanvasItem, S: Vector2) -> void:
 	if g.multi():
 		var res := "I WON!" if g.winner == g.local_id else "%d PLAYERS" % g.order.size()
 		_big(ci, res, Vector2(cx, ty + 22), Color(1, 0.85, 0.3), 2)
-		Art.text(ci, "LAST HUMAN STANDING AFTER LEVEL %d" % g.level, Vector2(cx, ty + 46), mc, false, 1)
+		Art.text(ci, "MOST POINTS WINS - ALL ZOMBIES AT LEVEL %d" % g.level, Vector2(cx, ty + 46), mc, false, 1)
 	else:
 		var sc := "%d" % g.score_of(1)
 		_big(ci, sc, Vector2(cx, ty + 22), Color(1, 1, 1), 3 if sc.length() <= 6 else 2)

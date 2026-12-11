@@ -1,5 +1,5 @@
 First F-Droid release (1.5).
 - Normal, Hard and Extreme modes, Daily Run, 14 missions, medals and unlockable styles.
-- LAN multiplayer with zombie infection.
+- LAN multiplayer with zombie infection, shard-eating zombies and rare shield and invisibility power-ups.
 - Tilt calibration, fair spawns, echo previews and death replays.
 - Shareable 1080x1080 score card.
