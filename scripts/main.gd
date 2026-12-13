@@ -923,8 +923,8 @@ func _test_hooks() -> void:
 	# test: --press_at=X,Y taps the screen there once (game pixels), through the same path as a finger
 	if args.has("press_at") and t_ui >= float(args.get("press_after", "3")) and not has_meta("pressed"):
 		set_meta("pressed", 1)
-		var xy := String(args["press_at"]).split(",")
-		var tp := Vector2(float(xy[0]), float(xy[1]) + ui_oy)
+		var xy := String(args["press_at"]).replace(":", ",").split(",")   # X,Y or X:Y; X = c for the centre
+		var tp := Vector2(view.x / 2.0 if xy[0] == "c" else float(xy[0]), float(xy[1]) + ui_oy)
 		for down in [true, false]:
 			var ev := InputEventScreenTouch.new(); ev.index = 0; ev.position = tp; ev.pressed = down
 			_input(ev)
@@ -1009,7 +1009,7 @@ func _heading(ci: CanvasItem, s: String) -> void:
 	Art.text(ci, s, Vector2(view.x / 2, 6), Color(1, 0.4, 0.85), true, 1)
 
 ## while playing, the play box grows to fill the space the HUD leaves (same rules, just bigger on screen)
-const HUD_TOP := 34.0
+const HUD_TOP := 40.0       # room for the level, score and shard pips, with a gap above the box
 const HUD_BOTTOM := 12.0
 ## how tall the play box can be on this screen at full width (iPad: taller; phones and 16:9: standard)
 func _arena_h_here() -> float:
@@ -1073,13 +1073,30 @@ func _draw_screen(ci: CanvasItem) -> void:
 	if toast_t > 0.0:
 		var ta := clampf(toast_t, 0.0, 1.0)
 		var tw := toast.length() * 6 + 16
-		var tr := Rect2(w / 2 - tw / 2.0, 40, tw, 14)
+		var tr := Rect2(w / 2 - tw / 2.0, (_box_top() + 5.0) if screen == "play" else 40.0, tw, 14)
 		ci.draw_rect(tr, Color(0.1, 0.07, 0.0, 0.92 * ta)); ci.draw_rect(tr, Color(1, 0.8, 0.25, ta), false, 1.0)
 		Art.text(ci, toast, tr.get_center() - Vector2(0, 4), Color(1, 0.85, 0.35, ta), false, 1)
-	if msg_t > 0.0:
+	if msg_t > 0.0 and screen == "play":
+		_box_note(ci, msg, Color(1, 0.6, 0.6, clampf(msg_t, 0.0, 1.0)))
+	elif msg_t > 0.0:
 		var mw := msg.length() * 6 + 12
 		ci.draw_rect(Rect2(w / 2 - mw / 2.0, h - 17, mw, 12), Color(0.08, 0, 0.04, 0.9 * clampf(msg_t, 0.0, 1.0)))
 		Art.text(ci, msg, Vector2(w / 2, h - 15), Color(1, 0.6, 0.6, clampf(msg_t, 0.0, 1.0)), false, 1)
+
+## the play box's top and bottom edges on the screen (HUD text keeps clear of them)
+func _box_top() -> float:
+	if game and game.center != Vector2.ZERO: return game.center.y + game.arena.position.y * game.zoom
+	return view.y / 2.0 + 8.0 - 78.0
+func _box_bottom() -> float:
+	if game and game.center != Vector2.ZERO: return game.center.y + game.arena.end.y * game.zoom
+	return view.y / 2.0 + 8.0 + 78.0
+
+## a line of text on a dark plate, just inside the bottom of the box (never across its border)
+func _box_note(ci: CanvasItem, text: String, col: Color) -> void:
+	var y := _box_bottom() - 14.0
+	var tw := Art.text_w(text) + 10.0
+	ci.draw_rect(Rect2(view.x / 2 - tw / 2.0, y - 2, tw, 12), Color(0.02, 0.0, 0.05, 0.85 * col.a))
+	Art.text(ci, text, Vector2(view.x / 2, y), col, false, 1)
 
 ## menus sit on an almost solid panel, so the arena never runs through the text
 func _dim(ci: CanvasItem) -> void:
@@ -1128,9 +1145,9 @@ func _draw_hud(ci: CanvasItem) -> void:
 	# shards this level: big gold pips; the newest one pops
 	if g.got != hud_got: hud_got = g.got; pip_pop = 0.3
 	for i in EchoGame.SHARDS:
-		var c := Vector2(w / 2 - 32 + i * 16, 29)
+		var c := Vector2(w / 2 - 32 + i * 16, 28)
 		var lit := i < g.got
-		var sz := 5.5 + (2.5 * pip_pop / 0.3 if i == g.got - 1 else 0.0)
+		var sz := 5.0 + (2.0 * pip_pop / 0.3 if i == g.got - 1 else 0.0)
 		var pts := PackedVector2Array([c + Vector2(0, -sz), c + Vector2(sz, 0), c + Vector2(0, sz), c + Vector2(-sz, 0)])
 		if lit: ci.draw_colored_polygon(pts, EchoGame.GOLD)
 		ci.draw_polyline(pts + PackedVector2Array([pts[0]]), Color(EchoGame.GOLD, 0.95 if lit else 0.4), 1.0)
@@ -1143,7 +1160,8 @@ func _draw_hud(ci: CanvasItem) -> void:
 	if left < 0.25: tc = Color(1, 0.3, 0.35) if int(t_ui * 8.0) % 2 == 0 else Color(1, 1, 1)
 	ci.draw_rect(Rect2(bx, by, bw * left, 5), tc)
 	# big messages go in the half of the arena away from where the level starts, never over the players
-	var my := (h / 2 - 44) if g.origin_pt.y > 10.0 else (h / 2 + 34)
+	var mid := (_box_top() + _box_bottom()) / 2.0
+	var my := (mid - 50) if g.origin_pt.y > 10.0 else (mid + 26)
 	if g.state == "ready":
 		Art.text(ci, str(maxi(3 - int(g.state_t / 0.4), 1)), Vector2(w / 2, my), Color(1, 1, 1), true, 1)
 		if g.level >= 2 and not g.multi():
@@ -1157,10 +1175,10 @@ func _draw_hud(ci: CanvasItem) -> void:
 		Art.text(ci, "NEXT: ONE MORE OF YOU", Vector2(w / 2, my + 18), Color(1, 0.6, 0.9), false, 1)
 	# LAN: a human with no shard yet, near the end of a level, is about to turn
 	if g.multi() and g.state == "play" and p.get("alive", false) and int(p.get("got", 0)) == 0 and g.lvl_time() - g.lt < 5.0:
-		Art.text(ci, "NO SHARD YET!  TAKE ONE OR TURN", Vector2(w / 2, 44), Color(1, 0.4, 0.4, 0.6 + 0.4 * sin(t_ui * 10.0)), false, 1)
-	# tips sit below the arena, on black, where nothing else is
+		Art.text(ci, "NO SHARD YET!  TAKE ONE OR TURN", Vector2(w / 2, _box_top() + 6.0), Color(1, 0.4, 0.4, 0.6 + 0.4 * sin(t_ui * 10.0)), false, 1)
+	# tips sit just inside the bottom of the box, on a dark plate, clear of its border
 	if tip_t > 0.0 and g.state != "clear":
-		Art.text(ci, tip, Vector2(w / 2, h - 18), Color(1, 1, 0.75, clampf(tip_t, 0.0, 1.0)), false, 1)
+		_box_note(ci, tip, Color(1, 1, 0.75, clampf(tip_t, 0.0, 1.0)))
 	if stick_on and screen == "play":
 		var so := stick_o - Vector2(0, ui_oy)
 		ci.draw_arc(so, stick_r, 0, TAU, 24, Color(1, 1, 1, 0.15), 1.0)
